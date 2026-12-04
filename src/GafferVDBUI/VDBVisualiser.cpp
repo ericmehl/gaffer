@@ -34,6 +34,8 @@
 //
 //////////////////////////////////////////////////////////////////////////
 
+#include "IECoreScene/MeshPrimitive.h"
+
 #include "IECoreVDB/VDBObject.h"
 
 #include "GafferScene/Private/IECoreGLPreview/ObjectVisualiser.h"
@@ -41,6 +43,13 @@
 #include "IECoreGL/CurvesPrimitive.h"
 #include "IECoreGL/Group.h"
 #include "IECoreGL/PointsPrimitive.h"
+#include "IECoreGL/ShaderLoader.h"
+#include "IECoreGL/ShaderStateComponent.h"
+#include "IECoreGL/TextureLoader.h"
+#include "IECoreGL/ToGLMeshConverter.h"
+
+#define NANOVDB_USE_OPENVDB
+#include "nanovdb/tools/CreateNanoGrid.h"
 
 #include "openvdb/openvdb.h"
 #include "openvdb/points/PointConversion.h"
@@ -363,17 +372,63 @@ class VDBVisualiser : public ObjectVisualiser
 			openvdb::Index64 depth = collector.positions.size() - 1;
 			if ( !collector.positions.empty() && !collector.positions[depth]->readable().empty()  )
 			{
+				// Get the float grid out of grid
+				auto floatGrid = openvdb::GridBase::constGrid<openvdb::FloatGrid>( grid );
+				if( !floatGrid )
+				{
+					IECore::msg( IECore::MessageHandler::Level::Warning, "VDBVisualiser::visualise()", "Failed to convert to float grid." );
+					return m_defaultVisualisations;
+				}
+
+				// Convert to nano
+				auto nanoHandle = nanovdb::tools::createNanoGrid( *floatGrid );
 				IECoreGL::Group *group = new IECoreGL::Group();
 
-				group->getState()->add( new IECoreGL::Primitive::DrawWireframe( true ) );
-				group->getState()->add( new IECoreGL::Primitive::DrawSolid( false ) );
-				group->getState()->add( new IECoreGL::CurvesPrimitive::UseGLLines( true ) );
-				group->getState()->add( new IECoreGL::WireframeColorStateComponent( colors[depth % colors.size()] ) );
-				group->getState()->add( new IECoreGL::CurvesPrimitive::GLLineWidth( 0.5f ) );
+				// Send it to OGL
+				if( !m_nanoBuffer )
+				{
+					GLuint buffer = 0u;
+					glGenBuffers( 1, &buffer );
+					m_nanoBuffer.reset( new IECoreGL::Buffer( buffer ) );
+				}
 
-				IECoreGL::CurvesPrimitivePtr curves = new IECoreGL::CurvesPrimitive( IECore::CubicBasisf::linear(), IECoreScene::CurvesPrimitive::Wrap::NonPeriodic, collector.vertsPerCurve[depth] );
-				curves->addPrimitiveVariable( "P", IECoreScene::PrimitiveVariable( IECoreScene::PrimitiveVariable::Vertex, collector.positions[depth] ) );
-				group->addChild( curves );
+				glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 0, m_nanoBuffer->buffer() );
+				glBufferData( GL_SHADER_STORAGE_BUFFER, nanoHandle.bufferSize(), nanoHandle.buffer().data(), GL_STATIC_READ );
+
+				// Draw the bounding box with the volume shader
+
+				Box3f bound = vdbObject->bound();
+				IECoreScene::MeshPrimitivePtr boundingBox = IECoreScene::MeshPrimitive::createBox( Box3f( -bound.size(), bound.size() ) );
+
+				IECoreGL::ToGLMeshConverterPtr converter = new IECoreGL::ToGLMeshConverter( boundingBox );
+
+				group->addChild( IECore::runTimeCast<IECoreGL::Renderable>( converter->convert() ) );
+
+				std::string vertexSource;
+				std::string geometrySource;
+				std::string fragmentSource;
+				IECoreGL::ShaderLoader::defaultShaderLoader()->loadSource( "fogVolume", vertexSource, geometrySource, fragmentSource );
+				IECore::CompoundObjectPtr parametersData = new IECore::CompoundObject();
+				group->getState()->add(
+					new IECoreGL::ShaderStateComponent(
+						IECoreGL::ShaderLoader::defaultShaderLoader(),
+						IECoreGL::TextureLoader::defaultTextureLoader(),
+						vertexSource,
+						geometrySource,
+						fragmentSource,
+						parametersData
+					)
+				);
+
+				// group->getState()->add( new IECoreGL::Primitive::DrawWireframe( true ) );
+				// group->getState()->add( new IECoreGL::Primitive::DrawSolid( false ) );
+				// group->getState()->add( new IECoreGL::CurvesPrimitive::UseGLLines( true ) );
+				// group->getState()->add( new IECoreGL::WireframeColorStateComponent( colors[depth % colors.size()] ) );
+				// group->getState()->add( new IECoreGL::CurvesPrimitive::GLLineWidth( 0.5f ) );
+
+				// IECoreGL::CurvesPrimitivePtr curves = new IECoreGL::CurvesPrimitive( IECore::CubicBasisf::linear(), IECoreScene::CurvesPrimitive::Wrap::NonPeriodic, collector.vertsPerCurve[depth] );
+				// curves->addPrimitiveVariable( "P", IECoreScene::PrimitiveVariable( IECoreScene::PrimitiveVariable::Vertex, collector.positions[depth] ) );
+				// group->addChild( curves );
 
 				rootGroup->addChild( group );
 			}
@@ -403,6 +458,10 @@ class VDBVisualiser : public ObjectVisualiser
 		static ObjectVisualiserDescription<VDBVisualiser> g_visualiserDescription;
 
 		Visualisations m_defaultVisualisations;
+
+	private :
+
+		mutable IECoreGL::ConstBufferPtr m_nanoBuffer;
 
 };
 

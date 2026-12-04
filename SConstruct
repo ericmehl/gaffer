@@ -1629,7 +1629,7 @@ libraries = {
 libraries["scripts"]["additionalFiles"].append( "bin/gaffer.cmd" if env["PLATFORM"] == "win32" else "bin/gaffer" )
 
 # Add on OpenGL libraries to definitions - these vary from platform to platform
-for library in ( "GafferUI", "GafferScene", "GafferSceneUI", "GafferImageUI" ) :
+for library in ( "GafferUI", "GafferScene", "GafferSceneUI", "GafferImageUI", "GafferVDBUI" ) :
 	if env["PLATFORM"] == "darwin" :
 		libraries[library]["envAppends"].setdefault( "FRAMEWORKS", [] ).append( "OpenGL" )
 	elif env["PLATFORM"] == "win32" :
